@@ -1,0 +1,127 @@
+{
+  "name": "AutoPromo — Client Onboarding Trigger",
+  "description": "Triggered when a new client completes Stripe checkout. Runs the full onboarding sequence: creates Notion workspace, sends welcome email, triggers brand voice analysis, and notifies owner.",
+  "flow": [
+    {
+      "id": 1,
+      "module": "webhook",
+      "name": "Stripe Checkout Webhook",
+      "description": "Receives webhook from Stripe when checkout.session.completed fires",
+      "parameters": {
+        "webhook_url": "{{MAKE_WEBHOOK_URL}}",
+        "event_type": "checkout.session.completed"
+      }
+    },
+    {
+      "id": 2,
+      "module": "http",
+      "name": "Get Client Details",
+      "description": "Fetch full client data from AutoPromo API",
+      "parameters": {
+        "url": "{{API_URL}}/api/clients/{{1.data.object.metadata.autopromo_client_id}}",
+        "method": "GET",
+        "headers": {
+          "Authorization": "Bearer {{API_TOKEN}}"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "module": "http",
+      "name": "Send Welcome Email",
+      "description": "Send personalized welcome email to new client with onboarding form link",
+      "parameters": {
+        "url": "{{API_URL}}/api/webhooks/make",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer {{API_TOKEN}}",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "action": "send_welcome_email",
+          "data": {
+            "client_id": "{{2.client.id}}",
+            "client_name": "{{2.client.name}}",
+            "client_email": "{{2.client.email}}",
+            "tier": "{{2.client.tier}}"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "module": "http",
+      "name": "Create Notion Workspace",
+      "description": "Create a dedicated Notion content calendar page for the client",
+      "parameters": {
+        "url": "https://api.notion.com/v1/pages",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer {{NOTION_API_KEY}}",
+          "Notion-Version": "2022-06-28",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "parent": { "page_id": "{{NOTION_PARENT_PAGE_ID}}" },
+          "properties": {
+            "title": {
+              "title": [{ "text": { "content": "{{2.client.company}} — Content Calendar" } }]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "module": "http",
+      "name": "Update Client with Notion Page ID",
+      "description": "Save the Notion page ID back to the client record",
+      "parameters": {
+        "url": "{{API_URL}}/api/clients/{{2.client.id}}",
+        "method": "PUT",
+        "headers": {
+          "Authorization": "Bearer {{API_TOKEN}}",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "notion_page_id": "{{4.id}}"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "module": "http",
+      "name": "Notify Owner",
+      "description": "Send notification email to owner about new client",
+      "parameters": {
+        "url": "{{API_URL}}/api/webhooks/make",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer {{API_TOKEN}}",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "action": "notify_owner",
+          "data": {
+            "type": "new_client",
+            "client_name": "{{2.client.name}}",
+            "company": "{{2.client.company}}",
+            "tier": "{{2.client.tier}}",
+            "mrr": "{{2.client.mrr}}"
+          }
+        }
+      }
+    }
+  ],
+  "scheduling": {
+    "type": "webhook",
+    "interval": "immediate"
+  },
+  "variables": {
+    "API_URL": "https://api.autopromo.ai",
+    "API_TOKEN": "{{connection.autopromo_api.token}}",
+    "MAKE_WEBHOOK_URL": "https://hook.make.com/{{scenario_webhook_id}}",
+    "NOTION_API_KEY": "{{connection.notion.api_key}}",
+    "NOTION_PARENT_PAGE_ID": "{{datastore.notion_parent_page_id}}"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "autopromo-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI-powered content and promotion business platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "cd apps/api && npm run dev",
+    "dev:dashboard": "cd apps/dashboard && npm run dev",
+    "dev:portal": "cd apps/portal && npm run dev",
+    "seed": "node scripts/seed-db.js",
+    "test": "node scripts/test-pipeline.js",
+    "deploy": "bash scripts/deploy.sh"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

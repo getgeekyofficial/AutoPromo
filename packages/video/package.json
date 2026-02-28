@@ -1,0 +1,20 @@
+{
+  "name": "@autopromo/video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion video generation for AutoPromo",
+  "scripts": {
+    "build": "npx remotion render src/index.tsx ShortVertical out/video.mp4",
+    "preview": "npx remotion preview src/index.tsx"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "@remotion/player": "^4.0.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}

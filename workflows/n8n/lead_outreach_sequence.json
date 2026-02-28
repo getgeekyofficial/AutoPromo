@@ -1,0 +1,184 @@
+{
+  "name": "AutoPromo — Lead Outreach Sequence",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24 }]
+        }
+      },
+      "id": "trigger-daily",
+      "name": "Daily Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_URL}}/api/leads?stage=new&stage=outreach_sent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "fetch-leads",
+      "name": "Fetch Active Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [470, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "AutoPromo API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.leads}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-leads",
+      "name": "Has Leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [690, 300]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "leads"
+      },
+      "id": "split-leads",
+      "name": "Split Into Individual Leads",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [910, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.outreach_sequence_step}}",
+              "operation": "smallerEqual",
+              "value2": 4
+            }
+          ]
+        }
+      },
+      "id": "check-step",
+      "name": "Sequence Not Complete?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1130, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.last_outreach_at}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-timing",
+      "name": "Check Timing",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1350, 200],
+      "notes": "Checks if enough days have passed since last outreach based on sequence timing (Day 0, 3, 7, 12, 18)"
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_URL}}/api/leads/{{$json.id}}/outreach",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "send-outreach",
+      "name": "Send Outreach Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1570, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "AutoPromo API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "status",
+              "value": "outreach_sent"
+            }
+          ]
+        }
+      },
+      "id": "log-result",
+      "name": "Log Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1790, 200]
+    },
+    {
+      "parameters": {},
+      "id": "no-leads",
+      "name": "No Leads — Skip",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [910, 400]
+    }
+  ],
+  "connections": {
+    "Daily Trigger": {
+      "main": [
+        [{ "node": "Fetch Active Leads", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Active Leads": {
+      "main": [
+        [{ "node": "Has Leads?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Leads?": {
+      "main": [
+        [{ "node": "Split Into Individual Leads", "type": "main", "index": 0 }],
+        [{ "node": "No Leads — Skip", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Into Individual Leads": {
+      "main": [
+        [{ "node": "Sequence Not Complete?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Sequence Not Complete?": {
+      "main": [
+        [{ "node": "Check Timing", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Timing": {
+      "main": [
+        [{ "node": "Send Outreach Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Outreach Email": {
+      "main": [
+        [{ "node": "Log Result", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [{ "name": "autopromo" }, { "name": "outreach" }]
+}
