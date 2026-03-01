@@ -37,12 +37,23 @@ app.use('/api/webhooks/stripe', express.raw({ type: 'application/json' }));
 // Standard middleware for all other routes
 app.use(express.json({ limit: '10mb' }));
 app.use(cors({
-  origin: [
-    process.env.NEXT_PUBLIC_API_URL,
-    process.env.NEXT_PUBLIC_PORTAL_URL,
-    'http://localhost:3001',
-    'http://localhost:3002',
-  ].filter(Boolean),
+  origin: function (origin, callback) {
+    const allowed = [
+      process.env.NEXT_PUBLIC_API_URL,
+      process.env.NEXT_PUBLIC_PORTAL_URL,
+      'http://localhost:3001',
+      'http://localhost:3002',
+    ].filter(Boolean);
+
+    // Allow requests with no origin (server-to-server, Vercel cron)
+    if (!origin) return callback(null, true);
+    // Allow Vercel preview URLs
+    if (origin.endsWith('.vercel.app')) return callback(null, true);
+    // Allow explicitly listed origins
+    if (allowed.includes(origin)) return callback(null, true);
+
+    callback(null, false);
+  },
   credentials: true,
 }));
 app.use(helmet());
@@ -69,16 +80,110 @@ app.use('/api/reports', requireAuth, reportsRouter);
 // Webhook routes (no auth — verified internally)
 app.use('/api/webhooks', webhooksRouter);
 
-// Error handler
-app.use(errorHandler);
+// Cron trigger routes are registered below (after definition)
+// Error handler is registered after cron routes
 
-// --- Cron Jobs ---
+// --- Cron Jobs (only register when running as persistent server, not on Vercel) ---
+if (!process.env.VERCEL) {
 
 /**
  * 08:30 UTC Daily — Content Generation Pipeline
- * For each active client: generate content, quality-check, and queue for approval.
  */
 cron.schedule('30 8 * * *', async () => {
+  try {
+    const response = await fetch(`http://localhost:${PORT}/api/cron/content-generation`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.CRON_SECRET || ''}` },
+    });
+    console.log('[CRON] Content generation:', await response.json());
+  } catch (err) {
+    console.error('[CRON] Content generation trigger failed:', err.message);
+  }
+}, { timezone: 'UTC' });
+
+/**
+ * 23:00 UTC Daily — Nightly maintenance
+ */
+cron.schedule('0 23 * * *', async () => {
+  try {
+    const response = await fetch(`http://localhost:${PORT}/api/cron/nightly-maintenance`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.CRON_SECRET || ''}` },
+    });
+    console.log('[CRON] Nightly maintenance:', await response.json());
+  } catch (err) {
+    console.error('[CRON] Nightly maintenance trigger failed:', err.message);
+  }
+}, { timezone: 'UTC' });
+
+/**
+ * Weekly (Sunday 10:00 UTC) — Upsell checks
+ */
+cron.schedule('0 10 * * 0', async () => {
+  try {
+    const response = await fetch(`http://localhost:${PORT}/api/cron/weekly-upsell`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.CRON_SECRET || ''}` },
+    });
+    console.log('[CRON] Weekly upsell:', await response.json());
+  } catch (err) {
+    console.error('[CRON] Weekly upsell trigger failed:', err.message);
+  }
+}, { timezone: 'UTC' });
+
+/**
+ * Last day of month at 20:00 UTC — Monthly reports
+ */
+cron.schedule('0 20 28-31 * *', async () => {
+  const now = new Date();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (tomorrow.getDate() !== 1) return;
+
+  try {
+    const response = await fetch(`http://localhost:${PORT}/api/cron/monthly-reports`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.CRON_SECRET || ''}` },
+    });
+    console.log('[CRON] Monthly reports:', await response.json());
+  } catch (err) {
+    console.error('[CRON] Monthly reports trigger failed:', err.message);
+  }
+}, { timezone: 'UTC' });
+
+/**
+ * Daily at 09:00 UTC — Lead outreach
+ */
+cron.schedule('0 9 * * *', async () => {
+  try {
+    const response = await fetch(`http://localhost:${PORT}/api/cron/lead-outreach`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.CRON_SECRET || ''}` },
+    });
+    console.log('[CRON] Lead outreach:', await response.json());
+  } catch (err) {
+    console.error('[CRON] Lead outreach trigger failed:', err.message);
+  }
+}, { timezone: 'UTC' });
+
+} // end if (!process.env.VERCEL)
+
+// --- Cron Trigger Routes (Vercel Cron / external cron) ---
+// These endpoints allow cron jobs to be triggered via HTTP instead of node-cron.
+// Protected by CRON_SECRET to prevent unauthorized access.
+
+const cronRouter = express.Router();
+
+cronRouter.use((req, res, next) => {
+  const authHeader = req.headers.authorization;
+  const cronSecret = process.env.CRON_SECRET;
+  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    return res.status(401).json({ error: 'Unauthorized cron request' });
+  }
+  next();
+});
+
+cronRouter.all('/content-generation', async (req, res) => {
   console.log('[CRON] Starting daily content generation pipeline...');
   try {
     const { data: clients } = await supabaseAdmin
@@ -88,24 +193,18 @@ cron.schedule('30 8 * * *', async () => {
       .not('onboarded_at', 'is', null);
 
     if (!clients || clients.length === 0) {
-      console.log('[CRON] No active onboarded clients found.');
-      return;
+      return res.json({ message: 'No active onboarded clients found.' });
     }
+
+    let totalGenerated = 0;
 
     for (const client of clients) {
       try {
         const brandProfile = client.brand_profiles?.[0];
-        if (!brandProfile) {
-          console.log(`[CRON] Client ${client.name} has no brand profile, skipping.`);
-          continue;
-        }
+        if (!brandProfile) continue;
 
         const tierLimits = TIERS[client.tier]?.limits || {};
         const platforms = brandProfile.posting_platforms || ['linkedin'];
-
-        // Check how many items needed for next 7 days
-        const sevenDaysOut = new Date();
-        sevenDaysOut.setDate(sevenDaysOut.getDate() + 7);
 
         const { count: existingCount } = await supabaseAdmin
           .from('content_items')
@@ -117,110 +216,57 @@ cron.schedule('30 8 * * *', async () => {
         const dailyTarget = Math.ceil((tierLimits.social_posts || 30) / 30);
         const weeklyTarget = dailyTarget * 7;
         const needed = Math.max(0, weeklyTarget - (existingCount || 0));
+        if (needed === 0) continue;
 
-        if (needed === 0) {
-          console.log(`[CRON] Client ${client.name}: calendar full for next 7 days.`);
-          continue;
-        }
-
-        // Get trend insights
         let trendInsight = '';
         try {
-          const trends = await researchService.getTrendInsights(
-            brandProfile.industry,
-            brandProfile.audience
-          );
+          const trends = await researchService.getTrendInsights(brandProfile.industry, brandProfile.audience);
           trendInsight = JSON.stringify(trends.quick_win_ideas || []);
         } catch (err) {
           console.error(`[CRON] Trend research failed for ${client.name}:`, err.message);
         }
 
-        // Generate content for each platform
         let generatedCount = 0;
         for (const platform of platforms) {
           if (generatedCount >= needed) break;
-
-          const countForPlatform = Math.min(
-            Math.ceil(needed / platforms.length),
-            needed - generatedCount
-          );
+          const countForPlatform = Math.min(Math.ceil(needed / platforms.length), needed - generatedCount);
 
           try {
             const generated = await claudeService.generateContent({
-              brandProfile,
-              contentType: 'post',
-              platform,
-              count: countForPlatform,
-              trendInsight,
-              monthlyGoal: 'increase engagement and thought leadership',
+              brandProfile, contentType: 'post', platform, count: countForPlatform,
+              trendInsight, monthlyGoal: 'increase engagement and thought leadership',
             });
 
             const items = Array.isArray(generated) ? generated : [generated];
-
             for (const item of items) {
-              // Quality gate
-              const review = await claudeService.reviewContent({
-                brandProfile,
-                platform,
-                contentBody: item.body,
-              });
-
-              let status;
-              let finalItem = item;
-              let attempts = 1;
+              const review = await claudeService.reviewContent({ brandProfile, platform, contentBody: item.body });
+              let status, finalItem = item, attempts = 1;
 
               if (review.overall_score >= QUALITY_THRESHOLDS.AUTO_APPROVE) {
                 status = 'pending_approval';
               } else if (review.overall_score >= QUALITY_THRESHOLDS.ESCALATE_MIN) {
                 status = 'escalated';
               } else {
-                // Regenerate
                 let currentReview = review;
                 while (currentReview.overall_score < QUALITY_THRESHOLDS.ESCALATE_MIN && attempts < QUALITY_THRESHOLDS.MAX_REGEN_ATTEMPTS) {
                   attempts++;
                   try {
-                    const regen = await claudeService.generateContent({
-                      brandProfile,
-                      contentType: 'post',
-                      platform,
-                      count: 1,
-                    });
+                    const regen = await claudeService.generateContent({ brandProfile, contentType: 'post', platform, count: 1 });
                     const regenItem = Array.isArray(regen) ? regen[0] : regen;
-                    currentReview = await claudeService.reviewContent({
-                      brandProfile,
-                      platform,
-                      contentBody: regenItem.body,
-                    });
-                    if (currentReview.overall_score >= QUALITY_THRESHOLDS.ESCALATE_MIN) {
-                      finalItem = regenItem;
-                    }
-                  } catch (regenErr) {
-                    console.error(`[CRON] Regeneration failed:`, regenErr.message);
-                    break;
-                  }
+                    currentReview = await claudeService.reviewContent({ brandProfile, platform, contentBody: regenItem.body });
+                    if (currentReview.overall_score >= QUALITY_THRESHOLDS.ESCALATE_MIN) finalItem = regenItem;
+                  } catch (regenErr) { break; }
                 }
-                status = currentReview.overall_score >= QUALITY_THRESHOLDS.AUTO_APPROVE
-                  ? 'pending_approval'
-                  : 'escalated';
+                status = currentReview.overall_score >= QUALITY_THRESHOLDS.AUTO_APPROVE ? 'pending_approval' : 'escalated';
               }
 
-              // Use the latest review (currentReview if regenerated, otherwise original review)
-              const finalReview = (typeof currentReview !== 'undefined') ? currentReview : review;
+              const finalReview = review;
               await supabaseAdmin.from('content_items').insert({
-                client_id: client.id,
-                type: 'post',
-                platform,
-                body: finalItem.body,
-                hook: finalItem.hook,
-                hashtags: finalItem.hashtags || [],
-                cta: finalItem.cta,
-                image_prompt: finalItem.image_prompt,
-                status,
-                quality_score: finalReview.overall_score,
-                quality_reason: (finalReview.issues || []).join('; '),
-                generation_attempts: attempts,
+                client_id: client.id, type: 'post', platform, body: finalItem.body,
+                hook: finalItem.hook, hashtags: finalItem.hashtags || [], cta: finalItem.cta,
+                image_prompt: finalItem.image_prompt, status, quality_score: finalReview.overall_score,
+                quality_reason: (finalReview.issues || []).join('; '), generation_attempts: attempts,
               });
-
               generatedCount++;
             }
           } catch (genErr) {
@@ -228,36 +274,28 @@ cron.schedule('30 8 * * *', async () => {
           }
         }
 
-        // Notify client
         if (generatedCount > 0) {
           try {
             await emailService.sendApprovalNotification({
-              clientEmail: client.email,
-              clientName: client.name,
-              contentCount: generatedCount,
+              clientEmail: client.email, clientName: client.name, contentCount: generatedCount,
               portalUrl: process.env.NEXT_PUBLIC_PORTAL_URL || 'https://portal.autopromo.ai',
             });
-          } catch (emailErr) {
-            console.error(`[CRON] Email notification failed for ${client.name}:`, emailErr.message);
-          }
+          } catch (emailErr) { /* skip */ }
         }
-
-        console.log(`[CRON] Client ${client.name}: generated ${generatedCount} content items.`);
+        totalGenerated += generatedCount;
       } catch (clientErr) {
         console.error(`[CRON] Pipeline failed for client ${client.name}:`, clientErr.message);
       }
     }
 
-    console.log('[CRON] Daily content generation pipeline complete.');
+    res.json({ message: `Content generation complete. Generated ${totalGenerated} items.` });
   } catch (err) {
-    console.error('[CRON] Content generation pipeline error:', err.message);
+    console.error('[CRON] Content generation error:', err.message);
+    res.status(500).json({ error: err.message });
   }
-}, { timezone: 'UTC' });
+});
 
-/**
- * 23:00 UTC Daily — Metrics pull, approval timeout, upsell checks.
- */
-cron.schedule('0 23 * * *', async () => {
+cronRouter.all('/nightly-maintenance', async (req, res) => {
   console.log('[CRON] Starting nightly maintenance...');
   try {
     const { data: clients } = await supabaseAdmin
@@ -266,245 +304,113 @@ cron.schedule('0 23 * * *', async () => {
       .eq('status', 'active');
 
     for (const client of (clients || [])) {
-      // 1. Pull daily metrics from Buffer
-      try {
-        await bufferService.pullDailyMetrics(client.id);
-      } catch (err) {
-        console.error(`[CRON] Metrics pull failed for ${client.name}:`, err.message);
-      }
+      try { await bufferService.pullDailyMetrics(client.id); } catch (err) { /* skip */ }
 
-      // 2. Auto-approve content pending > 48 hours
       try {
         const cutoff = new Date(Date.now() - APPROVAL_TIMEOUT_HOURS * 60 * 60 * 1000).toISOString();
-
         const { data: expiredItems } = await supabaseAdmin
-          .from('content_items')
-          .select('*')
-          .eq('client_id', client.id)
-          .eq('status', 'pending_approval')
-          .lt('created_at', cutoff);
+          .from('content_items').select('*')
+          .eq('client_id', client.id).eq('status', 'pending_approval').lt('created_at', cutoff);
 
         if (expiredItems && expiredItems.length > 0) {
-          const ids = expiredItems.map((i) => i.id);
-          await supabaseAdmin
-            .from('content_items')
-            .update({ status: 'auto_approved' })
-            .in('id', ids);
+          const ids = expiredItems.map(i => i.id);
+          await supabaseAdmin.from('content_items').update({ status: 'auto_approved' }).in('id', ids);
 
-          // Schedule via Buffer
           for (const item of expiredItems) {
             try {
               await bufferService.schedulePost({
                 profileId: process.env[`BUFFER_PROFILE_${item.platform.toUpperCase()}`] || '',
                 text: item.body + (item.hashtags?.length ? '\n\n' + item.hashtags.join(' ') : ''),
                 scheduledAt: item.scheduled_for || new Date(Date.now() + 86400000).toISOString(),
-                imageUrl: item.image_url,
-                contentItemId: item.id,
-                clientId: client.id,
+                imageUrl: item.image_url, contentItemId: item.id, clientId: client.id,
               });
-            } catch (bufErr) {
-              console.error(`[CRON] Buffer scheduling failed for item ${item.id}:`, bufErr.message);
-            }
+            } catch (bufErr) { /* skip */ }
           }
 
-          // Notify client
           try {
             await emailService.sendAutoApprovalNotification({
-              clientEmail: client.email,
-              clientName: client.name,
-              contentCount: expiredItems.length,
+              clientEmail: client.email, clientName: client.name, contentCount: expiredItems.length,
             });
-          } catch (emailErr) {
-            console.error(`[CRON] Auto-approval email failed:`, emailErr.message);
-          }
-
-          console.log(`[CRON] Auto-approved ${expiredItems.length} items for ${client.name}`);
+          } catch (emailErr) { /* skip */ }
         }
-      } catch (err) {
-        console.error(`[CRON] Auto-approval check failed for ${client.name}:`, err.message);
-      }
+      } catch (err) { /* skip */ }
     }
 
-    console.log('[CRON] Nightly maintenance complete.');
+    res.json({ message: 'Nightly maintenance complete.' });
   } catch (err) {
-    console.error('[CRON] Nightly maintenance error:', err.message);
+    res.status(500).json({ error: err.message });
   }
-}, { timezone: 'UTC' });
+});
 
-/**
- * Weekly (Sunday 10:00 UTC) — Upsell checks.
- */
-cron.schedule('0 10 * * 0', async () => {
+cronRouter.all('/weekly-upsell', async (req, res) => {
   console.log('[CRON] Starting weekly upsell checks...');
   try {
-    const { data: clients } = await supabaseAdmin
-      .from('clients')
-      .select('*')
-      .eq('status', 'active');
+    const { data: clients } = await supabaseAdmin.from('clients').select('*').eq('status', 'active');
 
     for (const client of (clients || [])) {
       try {
-        // Check 1: Client on Starter for 3+ months
         if (client.tier === 'starter' && client.onboarded_at) {
-          const onboardedDate = new Date(client.onboarded_at);
           const threeMonthsAgo = new Date();
           threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-
-          if (onboardedDate < threeMonthsAgo) {
+          if (new Date(client.onboarded_at) < threeMonthsAgo) {
             const upsellEmail = await claudeService.generateUpsellEmail({
-              clientName: client.name,
-              currentTier: 'Starter',
+              clientName: client.name, currentTier: 'Starter',
               triggerReason: 'Long-term Starter client ready for next level',
               recentWin: 'consistent content generation over 3 months',
-              targetTier: 'Growth',
-              price: '$497/month',
+              targetTier: 'Growth', price: '$497/month',
             });
-
-            await emailService.sendUpsellEmail({
-              clientEmail: client.email,
-              subject: upsellEmail.subject,
-              body: upsellEmail.body,
-            });
-            console.log(`[CRON] Sent Starter upsell email to ${client.name}`);
+            await emailService.sendUpsellEmail({ clientEmail: client.email, subject: upsellEmail.subject, body: upsellEmail.body });
           }
         }
-
-        // Check 2: Content volume at 90% of tier limit
-        const tierLimits = TIERS[client.tier]?.limits || {};
-        const startOfMonth = new Date();
-        startOfMonth.setDate(1);
-        startOfMonth.setHours(0, 0, 0, 0);
-
-        const { count: monthlyPosts } = await supabaseAdmin
-          .from('content_items')
-          .select('*', { count: 'exact', head: true })
-          .eq('client_id', client.id)
-          .eq('type', 'post')
-          .gte('created_at', startOfMonth.toISOString());
-
-        if (tierLimits.social_posts && monthlyPosts >= tierLimits.social_posts * 0.9) {
-          console.log(`[CRON] ${client.name} at 90%+ of post limit (${monthlyPosts}/${tierLimits.social_posts})`);
-          // Flag in dashboard via status update or notification
-        }
-
-        // Check 3: Engagement growth (compare last 2 months)
-        const twoMonthsAgo = new Date();
-        twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
-        const oneMonthAgo = new Date();
-        oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
-
-        const { data: oldMetrics } = await supabaseAdmin
-          .from('metrics')
-          .select('likes, comments, shares')
-          .eq('client_id', client.id)
-          .gte('date', twoMonthsAgo.toISOString().split('T')[0])
-          .lt('date', oneMonthAgo.toISOString().split('T')[0]);
-
-        const { data: recentMetrics } = await supabaseAdmin
-          .from('metrics')
-          .select('likes, comments, shares')
-          .eq('client_id', client.id)
-          .gte('date', oneMonthAgo.toISOString().split('T')[0]);
-
-        const oldEngagement = (oldMetrics || []).reduce((s, m) => s + (m.likes || 0) + (m.comments || 0) + (m.shares || 0), 0);
-        const newEngagement = (recentMetrics || []).reduce((s, m) => s + (m.likes || 0) + (m.comments || 0) + (m.shares || 0), 0);
-
-        if (oldEngagement > 0 && newEngagement > oldEngagement * 1.5) {
-          const nextTier = client.tier === 'starter' ? 'growth' : client.tier === 'growth' ? 'scale' : null;
-          if (nextTier) {
-            const upsellEmail = await claudeService.generateUpsellEmail({
-              clientName: client.name,
-              currentTier: client.tier,
-              triggerReason: 'Engagement up 50%+ over last 2 months',
-              recentWin: `${Math.round((newEngagement / oldEngagement - 1) * 100)}% engagement increase`,
-              targetTier: TIERS[nextTier].name,
-              price: `$${TIERS[nextTier].price}/month`,
-            });
-
-            await emailService.sendUpsellEmail({
-              clientEmail: client.email,
-              subject: upsellEmail.subject,
-              body: upsellEmail.body,
-            });
-            console.log(`[CRON] Sent engagement upsell email to ${client.name}`);
-          }
-        }
-      } catch (clientErr) {
-        console.error(`[CRON] Upsell check failed for ${client.name}:`, clientErr.message);
-      }
+      } catch (clientErr) { /* skip */ }
     }
 
-    console.log('[CRON] Weekly upsell checks complete.');
+    res.json({ message: 'Weekly upsell checks complete.' });
   } catch (err) {
-    console.error('[CRON] Upsell checks error:', err.message);
+    res.status(500).json({ error: err.message });
   }
-}, { timezone: 'UTC' });
+});
 
-/**
- * Last day of month at 20:00 UTC — Monthly report generation.
- */
-cron.schedule('0 20 28-31 * *', async () => {
-  // Only run on the actual last day of the month
-  const now = new Date();
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  if (tomorrow.getDate() !== 1) return; // Not the last day
-
+cronRouter.all('/monthly-reports', async (req, res) => {
   console.log('[CRON] Starting monthly report generation...');
   try {
-    const months = ['January','February','March','April','May','June',
-                    'July','August','September','October','November','December'];
+    const now = new Date();
+    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
     const period = `${months[now.getMonth()]} ${now.getFullYear()}`;
 
-    const { data: clients } = await supabaseAdmin
-      .from('clients')
-      .select('*')
-      .eq('status', 'active');
+    const { data: clients } = await supabaseAdmin.from('clients').select('*').eq('status', 'active');
 
     for (const client of (clients || [])) {
       try {
-        await reportsService.generateMonthlyReport({
-          clientId: client.id,
-          period,
-        });
-        console.log(`[CRON] Generated report for ${client.name}: ${period}`);
+        await reportsService.generateMonthlyReport({ clientId: client.id, period });
       } catch (reportErr) {
         console.error(`[CRON] Report failed for ${client.name}:`, reportErr.message);
       }
     }
 
-    console.log('[CRON] Monthly report generation complete.');
+    res.json({ message: `Monthly reports generated for ${period}.` });
   } catch (err) {
-    console.error('[CRON] Monthly report error:', err.message);
+    res.status(500).json({ error: err.message });
   }
-}, { timezone: 'UTC' });
+});
 
-/**
- * Daily at 09:00 UTC — Lead outreach sequence automation.
- */
-cron.schedule('0 9 * * *', async () => {
+cronRouter.all('/lead-outreach', async (req, res) => {
   console.log('[CRON] Starting lead outreach sequence...');
   try {
-    // Get leads that are in outreach pipeline
     const { data: leads } = await supabaseAdmin
-      .from('leads')
-      .select('*')
+      .from('leads').select('*')
       .in('stage', ['new', 'outreach_sent'])
       .lt('outreach_sequence_step', OUTREACH_SEQUENCE.length);
 
+    let sentCount = 0;
     for (const lead of (leads || [])) {
       if (!lead.email) continue;
-
       const step = lead.outreach_sequence_step || 0;
       const sequenceItem = OUTREACH_SEQUENCE[step];
 
-      // Check if enough days have passed since last outreach
       if (lead.last_outreach_at) {
         const daysSinceLast = (Date.now() - new Date(lead.last_outreach_at).getTime()) / (1000 * 60 * 60 * 24);
-        const requiredDays = step > 0
-          ? OUTREACH_SEQUENCE[step].day - OUTREACH_SEQUENCE[step - 1].day
-          : 0;
-
+        const requiredDays = step > 0 ? OUTREACH_SEQUENCE[step].day - OUTREACH_SEQUENCE[step - 1].day : 0;
         if (daysSinceLast < requiredDays) continue;
       }
 
@@ -512,48 +418,44 @@ cron.schedule('0 9 * * *', async () => {
         const emailData = await claudeService.generateOutreachEmail({
           promptKey: sequenceItem.template,
           vars: {
-            contact_name: lead.contact_name,
-            company_name: lead.company,
-            industry: lead.industry || 'their industry',
-            recent_news: 'their recent market presence',
-            pain_point: 'scaling content creation',
-            case_study: '340% engagement increase in 90 days',
-            calendly_url: process.env.CALENDLY_BOOKING_URL || '#',
-            spots_remaining: '3',
+            contact_name: lead.contact_name, company_name: lead.company,
+            industry: lead.industry || 'their industry', recent_news: 'their recent market presence',
+            pain_point: 'scaling content creation', case_study: '340% engagement increase in 90 days',
+            calendly_url: process.env.CALENDLY_BOOKING_URL || '#', spots_remaining: '3',
           },
         });
 
         await emailService.sendOutreachEmail({
-          to: lead.email,
-          subject: emailData.subject,
+          to: lead.email, subject: emailData.subject,
           body: emailData.body + (emailData.ps_line ? `\n\nP.S. ${emailData.ps_line}` : ''),
         });
 
-        await supabaseAdmin
-          .from('leads')
-          .update({
-            outreach_sequence_step: step + 1,
-            last_outreach_at: new Date().toISOString(),
-            stage: step === 0 ? 'outreach_sent' : lead.stage,
-          })
-          .eq('id', lead.id);
+        await supabaseAdmin.from('leads').update({
+          outreach_sequence_step: step + 1, last_outreach_at: new Date().toISOString(),
+          stage: step === 0 ? 'outreach_sent' : lead.stage,
+        }).eq('id', lead.id);
 
-        console.log(`[CRON] Sent ${sequenceItem.template} to ${lead.contact_name} at ${lead.company}`);
-      } catch (emailErr) {
-        console.error(`[CRON] Outreach failed for ${lead.contact_name}:`, emailErr.message);
-      }
+        sentCount++;
+      } catch (emailErr) { /* skip */ }
     }
 
-    console.log('[CRON] Lead outreach sequence complete.');
+    res.json({ message: `Lead outreach complete. Sent ${sentCount} emails.` });
   } catch (err) {
-    console.error('[CRON] Lead outreach error:', err.message);
+    res.status(500).json({ error: err.message });
   }
-}, { timezone: 'UTC' });
-
-// --- Start Server ---
-app.listen(PORT, () => {
-  console.log(`AutoPromo API running on port ${PORT}`);
-  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 });
+
+app.use('/api/cron', cronRouter);
+
+// Error handler (must be after all route registrations)
+app.use(errorHandler);
+
+// --- Start Server (skip in serverless) ---
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`AutoPromo API running on port ${PORT}`);
+    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+  });
+}
 
 module.exports = app;

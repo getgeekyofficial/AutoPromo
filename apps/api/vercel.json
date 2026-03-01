@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "installCommand": "cd ../.. && npm install",
+  "builds": [
+    {
+      "src": "api/index.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "api/index.js"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/content-generation",
+      "schedule": "30 8 * * *"
+    },
+    {
+      "path": "/api/cron/nightly-maintenance",
+      "schedule": "0 23 * * *"
+    },
+    {
+      "path": "/api/cron/weekly-upsell",
+      "schedule": "0 10 * * 0"
+    },
+    {
+      "path": "/api/cron/monthly-reports",
+      "schedule": "0 20 28-31 * *"
+    },
+    {
+      "path": "/api/cron/lead-outreach",
+      "schedule": "0 9 * * *"
+    }
+  ]
+}
