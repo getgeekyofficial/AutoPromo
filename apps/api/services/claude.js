@@ -3,7 +3,13 @@ const prompts = require('@autopromo/shared/prompts.json');
 const { supabaseAdmin } = require('@autopromo/shared/db');
 const { RETRY_CONFIG, API_COST_ESTIMATES } = require('@autopromo/shared/constants');
 
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+let _client = null;
+function getClient() {
+  if (!_client) {
+    _client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY || '' });
+  }
+  return _client;
+}
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-4-6';
 
 /**
@@ -71,7 +77,7 @@ async function callClaude({ promptKey, vars, systemPrompt, clientId, parseJson =
         params.system = systemPrompt;
       }
 
-      const response = await client.messages.create(params);
+      const response = await getClient().messages.create(params);
 
       const text = response.content
         .filter((block) => block.type === 'text')

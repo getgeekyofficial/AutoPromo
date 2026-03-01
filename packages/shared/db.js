@@ -6,14 +6,16 @@ const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!supabaseUrl) {
-  throw new Error('SUPABASE_URL is required');
+  console.warn('Warning: SUPABASE_URL is not set. Database operations will fail.');
 }
 
 // Public client — respects Row Level Security
-const supabase = createClient(supabaseUrl, supabaseAnonKey || '');
+const supabase = supabaseUrl
+  ? createClient(supabaseUrl, supabaseAnonKey || '')
+  : null;
 
 // Admin client — bypasses RLS, used for server-side operations
-const supabaseAdmin = supabaseServiceKey
+const supabaseAdmin = supabaseUrl && supabaseServiceKey
   ? createClient(supabaseUrl, supabaseServiceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     })

@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS clients (
 -- BRAND PROFILES
 CREATE TABLE IF NOT EXISTS brand_profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  client_id UUID REFERENCES clients(id) ON DELETE CASCADE,
+  client_id UUID UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   brand_name TEXT,
   industry TEXT,
@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS leads (
   stage TEXT DEFAULT 'new' CHECK (stage IN ('new','outreach_sent','replied','call_booked','proposal_sent','converted','lost')),
   outreach_sequence_step INTEGER DEFAULT 0,
   last_outreach_at TIMESTAMPTZ,
+  calendly_event_id TEXT,
   source TEXT
 );
 

@@ -204,6 +204,8 @@ cron.schedule('30 8 * * *', async () => {
                   : 'escalated';
               }
 
+              // Use the latest review (currentReview if regenerated, otherwise original review)
+              const finalReview = (typeof currentReview !== 'undefined') ? currentReview : review;
               await supabaseAdmin.from('content_items').insert({
                 client_id: client.id,
                 type: 'post',
@@ -214,8 +216,8 @@ cron.schedule('30 8 * * *', async () => {
                 cta: finalItem.cta,
                 image_prompt: finalItem.image_prompt,
                 status,
-                quality_score: review.overall_score,
-                quality_reason: (review.issues || []).join('; '),
+                quality_score: finalReview.overall_score,
+                quality_reason: (finalReview.issues || []).join('; '),
                 generation_attempts: attempts,
               });
 

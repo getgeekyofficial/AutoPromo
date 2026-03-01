@@ -2,7 +2,16 @@ const Stripe = require('stripe');
 const { supabaseAdmin } = require('@autopromo/shared/db');
 const { TIERS, RETRY_CONFIG } = require('@autopromo/shared/constants');
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+let _stripe = null;
+function getStripe() {
+  if (!_stripe) {
+    if (!process.env.STRIPE_SECRET_KEY) {
+      throw new Error('STRIPE_SECRET_KEY environment variable is required');
+    }
+    _stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+  }
+  return _stripe;
+}
 
 const PRICE_IDS = {
   starter: process.env.STRIPE_STARTER_PRICE_ID,
@@ -34,7 +43,7 @@ async function withRetry(fn) {
  */
 async function createCustomer({ name, email, clientId }) {
   const customer = await withRetry(() =>
-    stripe.customers.create({
+    getStripe().customers.create({
       name,
       email,
       metadata: { autopromo_client_id: clientId },
@@ -61,7 +70,7 @@ async function createSubscription({ customerId, tier, clientId }) {
   }
 
   const subscription = await withRetry(() =>
-    stripe.subscriptions.create({
+    getStripe().subscriptions.create({
       customer: customerId,
       items: [{ price: priceId }],
       metadata: { autopromo_client_id: clientId, tier },
@@ -86,7 +95,7 @@ async function createSubscription({ customerId, tier, clientId }) {
  * Cancel a subscription.
  */
 async function cancelSubscription(subscriptionId) {
-  return withRetry(() => stripe.subscriptions.cancel(subscriptionId));
+  return withRetry(() => getStripe().subscriptions.cancel(subscriptionId));
 }
 
 /**
@@ -99,8 +108,8 @@ async function updateSubscription({ subscriptionId, newTier, clientId }) {
   }
 
   const subscription = await withRetry(async () => {
-    const sub = await stripe.subscriptions.retrieve(subscriptionId);
-    return stripe.subscriptions.update(subscriptionId, {
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId);
+    return getStripe().subscriptions.update(subscriptionId, {
       items: [{ id: sub.items.data[0].id, price: priceId }],
       metadata: { tier: newTier },
     });
@@ -126,7 +135,7 @@ async function createCheckoutSession({ customerId, tier, clientId, successUrl, c
   }
 
   return withRetry(() =>
-    stripe.checkout.sessions.create({
+    getStripe().checkout.sessions.create({
       customer: customerId,
       mode: 'subscription',
       line_items: [{ price: priceId, quantity: 1 }],
@@ -142,7 +151,7 @@ async function createCheckoutSession({ customerId, tier, clientId, successUrl, c
  */
 async function createPortalSession(customerId, returnUrl) {
   return withRetry(() =>
-    stripe.billingPortal.sessions.create({
+    getStripe().billingPortal.sessions.create({
       customer: customerId,
       return_url: returnUrl || `${process.env.NEXT_PUBLIC_PORTAL_URL}/dashboard`,
     })
@@ -153,7 +162,7 @@ async function createPortalSession(customerId, returnUrl) {
  * Verify and construct a Stripe webhook event.
  */
 function constructWebhookEvent(rawBody, signature) {
-  return stripe.webhooks.constructEvent(
+  return getStripe().webhooks.constructEvent(
     rawBody,
     signature,
     process.env.STRIPE_WEBHOOK_SECRET
@@ -197,7 +206,7 @@ async function handleWebhookEvent(event) {
 
     case 'invoice.payment_succeeded': {
       const invoice = event.data.object;
-      const subscription = await stripe.subscriptions.retrieve(invoice.subscription);
+      const subscription = await getStripe().subscriptions.retrieve(invoice.subscription);
       const clientId = subscription.metadata?.autopromo_client_id;
       if (clientId && supabaseAdmin) {
         await supabaseAdmin.from('revenue').insert({
@@ -245,7 +254,7 @@ async function handleWebhookEvent(event) {
 }
 
 module.exports = {
-  stripe,
+  getStripe,
   createCustomer,
   createSubscription,
   cancelSubscription,

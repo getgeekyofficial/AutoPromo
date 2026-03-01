@@ -3,7 +3,13 @@ const { supabaseAdmin } = require('@autopromo/shared/db');
 const { RETRY_CONFIG, API_COST_ESTIMATES } = require('@autopromo/shared/constants');
 const storageService = require('./storage');
 
-const replicate = new Replicate({ auth: process.env.REPLICATE_API_TOKEN });
+let _replicate = null;
+function getReplicate() {
+  if (!_replicate) {
+    _replicate = new Replicate({ auth: process.env.REPLICATE_API_TOKEN || '' });
+  }
+  return _replicate;
+}
 
 const SDXL_MODEL = 'stability-ai/sdxl:39ed52f2a78e934b3ba6e2a89f5b1c712de7dfea535525255b1aa35c5565e08b';
 
@@ -22,7 +28,7 @@ async function generateImage({ prompt, negativePrompt, clientId, contentItemId, 
   let lastError;
   for (let attempt = 0; attempt < RETRY_CONFIG.maxAttempts; attempt++) {
     try {
-      const output = await replicate.run(SDXL_MODEL, {
+      const output = await getReplicate().run(SDXL_MODEL, {
         input: {
           prompt,
           negative_prompt: negativePrompt || 'low quality, blurry, distorted, watermark, text overlay',
